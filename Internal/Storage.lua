@@ -340,7 +340,9 @@ function Internal.EnsureProfilePayload(storage, profileID)
     return profilePayload, true
 end
 
-function Internal.EnsureCurrentPermanentProfilePayloads(storage, identity)
+function Internal.PrepareCurrentProfiles(storage, identity)
+    Internal.RetainKnownRealm(identity, storage.characterInfo[identity.guid])
+
     for index = 1, #Internal.permanentProfileOrder do
         local profileType = Internal.permanentProfileOrder[index]
         local profileID = Internal.ResolveProfileRef(
@@ -399,7 +401,7 @@ function Internal.NormalizeStorage(storage, identity)
     normalizeUserProfiles(storage.profiles)
     normalizeCharacterInfo(storage.characterInfo)
     normalizeSelections(storage)
-    Internal.EnsureCurrentPermanentProfilePayloads(storage, identity)
+    Internal.PrepareCurrentProfiles(storage, identity)
 
     return storageMetadata, isFreshStorage
 end

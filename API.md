@@ -41,26 +41,22 @@ Alternatively select `"global"`, `"character"`, `"spec"`, `"class"`, `"realm"`,
 or `"faction"` even when that profile is empty. Existing selections always win.
 This option does not copy data or introduce profile inheritance.
 
-An explicit `"spec"` waits for specialization identity using Global provisionally.
-If the player still has no specialization at world entry, Global is selected
-permanently; later acquiring a specialization does not override that selection.
-Other explicit types resolve immediately and do not wait for specialization.
+Character identity and saved selections use the full player GUID. Realm is
+available when the client supplies a positive realm ID or this storage already
+holds one for the same GUID. Realm names are optional display labels. A known
+realm with no name uses its ID as the label. An unknown realm is omitted from
+`GetProfiles()`, and selecting it returns `nil, "PROFILE_NOT_FOUND"`.
 
-With `"mostSpecific"`, construction does not wait for `PLAYER_LOGIN`. If
-specialization identity is temporarily unavailable, the stable active database
-is synchronously bound to the best profile that can already be resolved. For a character without a stored
-selection, that provisional choice is not persisted when a non-empty
-Specialization profile could still outrank it. The manager retries at
-`PLAYER_LOGIN` and finalizes the one-time selection by
-`PLAYER_ENTERING_WORLD`. A player who still has no specialization at world
-entry receives the normal lower-priority fallback.
+An explicit initial `"spec"` or `"realm"` uses Global provisionally while its
+ID is unavailable. With `"mostSpecific"`, the stable DB opens on the best
+available profile and waits only if an unresolved type could outrank it.
+The manager retries during login and saves the first-time choice by
+`PLAYER_ENTERING_WORLD`.
 
-An existing relative Specialization selection also remains pending rather than
-being discarded or treated as corrupt. It is rebound when specialization
-identity resolves. Calling `SetProfile()` before readiness is an explicit
-selection and cancels any pending initial search. After finalization, later
-profile data or specialization availability never promotes a non-Specialization
-selection automatically.
+A previously saved Realm or Specialization choice can remain pending across
+world entries. The manager exposes a provisional profile until it can reopen
+that choice. Calling `SetProfile()` explicitly replaces the saved choice and
+cancels any pending search.
 
 ### `Profiles:CreateMigration(currentVersion)`
 

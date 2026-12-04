@@ -138,6 +138,8 @@ end
 -- Run only when this character has no saved selection. The first non-empty
 -- permanent payload wins; Global is always available as the final fallback.
 local function chooseMostSpecificInitialProfile(storage, identity)
+    local missingHigherPriorityIdentity = false
+
     for index = 1, #Internal.permanentProfileOrder do
         local profileType = Internal.permanentProfileOrder[index]
         local profileRef = { kind = "permanent", profile = profileType }
@@ -149,8 +151,13 @@ local function chooseMostSpecificInitialProfile(storage, identity)
                 Internal.GetProfilePayload(storage, profileID)
 
             if profileType == "global" or next(profilePayload) ~= nil then
-                return profileRef, profileID, profilePayload
+                return profileRef,
+                    profileID,
+                    profilePayload,
+                    missingHigherPriorityIdentity
             end
+        else
+            missingHigherPriorityIdentity = true
         end
     end
 
@@ -160,8 +167,8 @@ local function chooseMostSpecificInitialProfile(storage, identity)
     )
 end
 
--- An explicit initial type may select an empty profile. Missing specialization
--- identity uses Global provisionally, then retries at the normal login boundary.
+-- An explicit initial type may select an empty profile. An unavailable type
+-- uses Global provisionally until login identity settles.
 local function chooseInitialProfile(storage, identity, initialProfile)
     if initialProfile == "mostSpecific" then
         return chooseMostSpecificInitialProfile(storage, identity)
@@ -170,6 +177,7 @@ local function chooseInitialProfile(storage, identity, initialProfile)
     local profileRef = { kind = "permanent", profile = initialProfile }
     local profileID =
         Internal.ResolveProfileRef(profileRef, identity.guid, identity)
+    local missingIdentity = not profileID
 
     if not profileID then
         profileRef = { kind = "permanent", profile = "global" }
@@ -179,7 +187,8 @@ local function chooseInitialProfile(storage, identity, initialProfile)
 
     return profileRef,
         profileID,
-        Internal.EnsureProfilePayload(storage, profileID)
+        Internal.EnsureProfilePayload(storage, profileID),
+        missingIdentity
 end
 
 local function resolveSavedSelection(storage, identity, profileRef)
@@ -194,22 +203,8 @@ local function resolveSavedSelection(storage, identity, profileRef)
     local profileID =
         Internal.ResolveProfileRef(profileRef, identity.guid, identity)
 
-    if not profileID then
-        if
-            profileRef.kind == "permanent"
-            and profileRef.profile == "spec"
-            and not identity.specID
-        then
-            return nil, nil, true
-        end
-
-        error(
-            ("LibSimpleDBProfiles: selected %s profile cannot resolve for the current player"):format(
-                profileRef.profile
-            ),
-            CONSTRUCTOR_ERROR_LEVEL
-        )
-    end
+    -- A saved relative choice survives missing realm or specialization data.
+    if not profileID then return nil, nil, true end
 
     local profilePayload = Internal.EnsureProfilePayload(storage, profileID)
     return profileID, profilePayload
@@ -231,7 +226,7 @@ function Internal.NewManager(addonName, storage, defaults, options)
 
     -- Establish canonical identity and make the entire storage tree valid before
     -- selecting a payload or constructing LibSimpleDB.
-    local identity = Internal.CaptureCurrentIdentity()
+    local identity, identityRefreshPending = Internal.CaptureCurrentIdentity()
     local storageMetadata, isFreshStorage =
         Internal.NormalizeStorage(storage, identity)
     Internal.RunConsumerMigrations(
@@ -265,19 +260,11 @@ function Internal.NewManager(addonName, storage, defaults, options)
     end
 
     if not activeProfileRef then
-        activeProfileRef, activeProfileID, activePayload =
+        local missingIdentity
+        activeProfileRef, activeProfileID, activePayload, missingIdentity =
             chooseInitialProfile(storage, identity, initialProfile)
 
-        local needsSpecialization = not identity.specID
-            and (
-                initialProfile == "spec"
-                or (
-                    initialProfile == "mostSpecific"
-                    and activeProfileRef.profile ~= "character"
-                )
-            )
-
-        if needsSpecialization then
+        if missingIdentity then
             pendingSelection = { kind = "initial" }
         else
             storage.selections[identity.guid] =
@@ -298,7 +285,7 @@ function Internal.NewManager(addonName, storage, defaults, options)
         _activeProfileID = Internal.CopyValue(activeProfileID),
         _activePayload = activePayload,
         _pendingSelection = pendingSelection,
-        _specializationIdentityPending = not identity.specID,
+        _identityRefreshPending = identityRefreshPending,
         _lifecycleCallbacks = {},
     }, Internal.managerMetatable)
     manager._activeDB = Internal.SimpleDB:New(activePayload, defaults)
@@ -308,10 +295,9 @@ function Internal.NewManager(addonName, storage, defaults, options)
     return manager
 end
 
--- Construction remains synchronous when specialization APIs are not ready.
--- Finalize the saved or initial relative selection once identity is available,
--- or at the world-entry boundary for a player who genuinely has no spec.
-function Internal.FinalizePendingSelection(manager, allowMissingSpecialization)
+-- First-time choices settle at world entry. An existing choice can wait
+-- across world entries until its own identity becomes available.
+function Internal.FinalizePendingSelection(manager, enteringWorld)
     local pendingSelection = manager._pendingSelection
 
     if not pendingSelection then return false end
@@ -331,15 +317,15 @@ function Internal.FinalizePendingSelection(manager, allowMissingSpecialization)
         profilePayload =
             Internal.EnsureProfilePayload(manager._storage, profileID)
     else
-        if not manager._identity.specID and not allowMissingSpecialization then
-            return false
-        end
+        local missingIdentity
+        profileRef, profileID, profilePayload, missingIdentity =
+            chooseInitialProfile(
+                manager._storage,
+                manager._identity,
+                manager._initialProfile
+            )
 
-        profileRef, profileID, profilePayload = chooseInitialProfile(
-            manager._storage,
-            manager._identity,
-            manager._initialProfile
-        )
+        if missingIdentity and not enteringWorld then return false end
     end
 
     Internal.ActivateProfile(manager, profileRef, profileID, profilePayload)
@@ -534,8 +520,8 @@ function Internal.RefreshLiveManager(manager)
         manager._initialProfile = "mostSpecific"
     end
 
-    if manager._specializationIdentityPending == nil then
-        manager._specializationIdentityPending = not manager._identity.specID
+    if manager._identityRefreshPending == nil then
+        manager._identityRefreshPending = true
     end
 
     local previousProfileID = Internal.CopyValue(manager._activeProfileID)

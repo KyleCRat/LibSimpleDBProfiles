@@ -211,7 +211,7 @@ table is account-wide, while this key gives each character its own stored profil
 selection.
 
 `storage.characterInfo` is library-owned roster metadata. `New()` records the
-current character's name, realm ID and name, class token and ID, faction, current
+current character's name, available realm ID and name, class token and ID, faction, current
 spec ID when available, level, and `time()` as `lastSeen`. Canonical identifiers
 remain nonlocalized; UIs derive localized class and specialization names. The
 library updates fields when it observes relevant identity changes and migrates
@@ -250,13 +250,13 @@ Consumers do not supply or rename these keys.
 | Permanent profile | Canonical storage key |
 |---|---|
 | Global | No key; `storage.global` |
-| Realm | `tostring(GetRealmID())` |
+| Realm | Positive `GetRealmID()` as a string, or the last known ID stored for this character GUID |
 | Character | `UnitGUID("player")` |
 | Class | Class filename from `UnitClassBase("player")`, such as `SHAMAN` |
 | Specialization | `tostring(specID)`, such as `262` |
 | Faction | Tag from `UnitFactionGroup("player")`, such as `Horde` |
 
-The current canonical table for every permanent profile is normalized during
+The current canonical table for every resolvable permanent profile is normalized during
 construction and is never deleted by ordinary profile operations. A table may be
 empty, but its permanent profile remains selectable and resettable. Explicitly
 forgetting an offline Character record through the advanced administration API
@@ -270,29 +270,27 @@ instances without changing the ordinary profile-selection API.
 
 `New()` must run after the consumer's SavedVariables are loaded and player
 identity APIs are available. It fails clearly when required identity cannot be
-resolved. Specialization is the exception because its APIs can remain
-unavailable during the consumer's `ADDON_LOADED`. The manager binds its stable
-active database to the best currently resolvable profile but does not persist a
-lower-priority initial choice while a Specialization profile could still outrank
-it. It retries at `PLAYER_LOGIN` and completes the one-time search by
-`PLAYER_ENTERING_WORLD`. If the player still has no specialization then, the
-lower-priority result is persisted as the final selection.
+resolved. Realm and specialization IDs are optional. Clients may also omit the
+realm name, in which case the last name for the same realm or its ID supplies
+the display label. The manager binds its stable database immediately, retries
+unresolved identity during login and finalizes the first-time choice by
+`PLAYER_ENTERING_WORLD`.
 
 The library does not defer `New()` through `PLAYER_LOGIN`. A transparently
 deferred constructor could not return a fully usable manager or active database
 synchronously. Consumers do not need to wrap construction in a login callback
-solely for specialization readiness.
+solely for realm or specialization readiness.
 
 The library listens for `PLAYER_LOGIN`, `PLAYER_ENTERING_WORLD`, and
 `ACTIVE_PLAYER_SPECIALIZATION_CHANGED`:
 
-- A pending initial selection is finalized exactly once when specialization
-  identity resolves, or at world entry for a player with no specialization.
-- A stored relative Specialization selection remains pending instead of being
-  discarded or throwing when its exact ID is temporarily unavailable.
+- A pending initial selection is finalized once its priority can be determined,
+  or at world entry using the available identity.
+- A stored relative Specialization or Realm selection remains pending when its
+  exact ID is unavailable, including across world entries.
 - An explicit `SetProfile()` call cancels any pending initial search.
-- A forced Specialization profile follows the new active specialization and
-  stays explicitly selected even when the new profile is empty.
+- A selected Specialization or Realm profile follows its current reported ID,
+  including when the new profile is empty.
 - A forced user or other permanent profile remains unchanged.
 
 Tests mock identity APIs. The public API does not expose arbitrary identity
@@ -495,9 +493,8 @@ selections.
 Consumers can instead set `initialProfile` to a permanent type: `global`,
 `character`, `spec`, `class`, `realm`, or `faction`. That type is selected even
 when its payload is empty. Existing saved selections always take precedence.
-An explicit Global choice persists immediately without waiting for specialization
-identity; an explicit Spec choice waits at the normal login boundary and uses
-Global if no specialization becomes available by world entry.
+An explicit Global choice persists immediately. An explicit Spec or Realm
+choice uses Global if its ID remains unavailable at world entry.
 
 For this lookup, a profile contains raw data exactly when
 `next(rawProfileTable) ~= nil`. The library does not recursively discard empty

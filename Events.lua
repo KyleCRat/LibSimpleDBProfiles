@@ -1,5 +1,4 @@
--- Refresh character identity on specialization changes and follow the new
--- specialization only when the manager explicitly selected that profile type.
+-- Reconcile optional realm and specialization data at login and on spec changes.
 local BUILD_MINOR = 3
 local lib = LibStub("LibSimpleDBProfiles-1.0", true)
 
@@ -15,24 +14,15 @@ local PLAYER_LOGIN_EVENT = "PLAYER_LOGIN"
 local PLAYER_ENTERING_WORLD_EVENT = "PLAYER_ENTERING_WORLD"
 local EVENT_HANDLER_SCRIPT = "OnEvent"
 
-function Internal.HandleSpecializationChanged(
-    manager,
-    allowMissingSpecialization
-)
-    local refreshedIdentity = Internal.CaptureCurrentIdentity()
+local function refreshIdentity(manager, enteringWorld)
+    local refreshedIdentity, missingIdentity = Internal.CaptureCurrentIdentity()
+    manager._identityRefreshPending = missingIdentity and not enteringWorld
 
-    -- Specialization APIs can be briefly unavailable during startup and spec
-    -- transitions. Preserve known identity until a later event resolves it.
+    -- A spec transition can briefly lose the old ID while realm information
+    -- is already available. Each scope can settle independently.
     if not refreshedIdentity.specID then
-        if allowMissingSpecialization then
-            Internal.FinalizePendingSelection(manager, true)
-            manager._specializationIdentityPending = manager._pendingSelection
-                ~= nil
-        else
-            manager._specializationIdentityPending = true
-        end
-
-        return
+        refreshedIdentity.specID = manager._identity.specID
+        refreshedIdentity.specName = manager._identity.specName
     end
 
     local previousCharacter =
@@ -43,11 +33,7 @@ function Internal.HandleSpecializationChanged(
         false
     )
     manager._identity = refreshedIdentity
-    manager._specializationIdentityPending = false
-    Internal.EnsureCurrentPermanentProfilePayloads(
-        manager._storage,
-        refreshedIdentity
-    )
+    Internal.PrepareCurrentProfiles(manager._storage, refreshedIdentity)
     local characterInfoChanged =
         Internal.UpdateCharacterInfo(manager._storage, refreshedIdentity)
     local currentCharacter =
@@ -62,16 +48,14 @@ function Internal.HandleSpecializationChanged(
         )
     end
 
-    if Internal.FinalizePendingSelection(manager, false) then return end
+    if Internal.FinalizePendingSelection(manager, enteringWorld) then return end
 
-    if
-        manager._activeProfileRef.kind ~= "permanent"
-        or manager._activeProfileRef.profile ~= "spec"
-    then
-        return
-    end
+    local profileType = manager._activeProfileRef.profile
 
-    local currentProfileID = Internal.ResolveCurrentProfileID(manager, "spec")
+    if profileType ~= "spec" and profileType ~= "realm" then return end
+
+    local currentProfileID =
+        Internal.ResolveCurrentProfileID(manager, profileType)
 
     if
         not currentProfileID
@@ -119,7 +103,8 @@ function Internal.InstallEventFrame()
         for manager in pairs(Internal.liveManagerSet) do
             if
                 event == SPECIALIZATION_CHANGED_EVENT
-                or manager._specializationIdentityPending
+                or manager._identityRefreshPending
+                or manager._pendingSelection
             then
                 managerSnapshot[#managerSnapshot + 1] = manager
             end
@@ -127,7 +112,7 @@ function Internal.InstallEventFrame()
 
         for index = 1, #managerSnapshot do
             local ok, errorMessage = pcall(
-                Internal.HandleSpecializationChanged,
+                refreshIdentity,
                 managerSnapshot[index],
                 event == PLAYER_ENTERING_WORLD_EVENT
             )

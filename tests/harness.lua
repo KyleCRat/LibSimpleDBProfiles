@@ -157,7 +157,8 @@ local function installWoWMocks(environment)
     end
 
     _G.GetNormalizedRealmName = function()
-        return environment.identity.realmName:gsub(" ", "")
+        local realmName = environment.identity.realmName
+        return realmName and realmName:gsub(" ", "")
     end
 
     _G.UnitClassBase = function()

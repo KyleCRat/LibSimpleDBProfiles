@@ -65,18 +65,20 @@ first non-empty profile in this order:
 Character > Specialization > Class > Realm > Faction > Global
 ```
 
-The choice is persisted once. Later data changes do not trigger another
-specificity search. If specialization identity is not ready during addon load,
-the manager uses a synchronous provisional profile without persisting it,
-retries during login, and completes the one-time search by world entry. This
-allows a new character to inherit an existing Specialization profile without
-turning specialization into an ongoing automatic mode.
+The manager saves this choice once. If a missing specialization or realm ID
+could affect the result, the database opens on the best available profile
+while the manager retries during login. The first-time choice settles by
+world entry.
+
+Characters on realmless clients such as WoW Forever keep their selections by
+player GUID. Realm profiles use the reported realm ID or the last known ID for
+that character. Characters with neither can use the other profile types.
 
 Consumers can instead pass `initialProfile = "global"` (or another permanent
 profile type) in the constructor options. `"mostSpecific"` is the default.
 The option applies only to characters without a valid saved selection and
-never overrides a later user choice. An explicit `"spec"` waits for startup
-specialization identity; it falls back to Global if none exists at world entry.
+never overrides a later user choice. An explicit `"spec"` or `"realm"` uses
+Global if its ID is still unavailable at world entry.
 
 ```lua
 manager:SetProfile({ kind = "permanent", profile = "spec" })

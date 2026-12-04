@@ -18,7 +18,6 @@ local REFERENCE_ERROR_LEVEL = 3
 local RECORD_FIELD_ERROR_LEVEL = 4
 local PLAYER_UNIT = "player"
 local INVALID_NUMERIC_ID = 0
-local INVALID_ID_TEXT = "0"
 local ADDON_TITLE_METADATA_FIELD = "Title"
 local HORDE_FACTION = "Horde"
 local ALLIANCE_FACTION = "Alliance"
@@ -60,6 +59,29 @@ local function requireIdentityString(value, label)
     return value
 end
 
+local function realmKey(value)
+    local number = tonumber(value)
+
+    if number and number > 0 then return tostring(value) end
+end
+
+local function optionalName(value)
+    if type(value) == "string" and value ~= "" then return value end
+end
+
+-- A realmless client can stop reporting a previously known realm. Only the
+-- same character's record can identify its old Realm payload.
+function Internal.RetainKnownRealm(identity, previous)
+    if not previous then return end
+
+    local previousID = realmKey(previous.realmID)
+    identity.realmID = identity.realmID or previousID
+
+    if identity.realmID == previousID and not identity.realmName then
+        identity.realmName = optionalName(previous.realmName)
+    end
+end
+
 local function captureSpecializationIdentity()
     local specializationIndex = C_SpecializationInfo.GetSpecialization()
 
@@ -78,34 +100,12 @@ end
 function Internal.CaptureCurrentIdentity()
     local guid = requireIdentityString(UnitGUID(PLAYER_UNIT), "GUID")
     local name = requireIdentityString(UnitName(PLAYER_UNIT), "name")
-    local realmIDValue = GetRealmID()
+    local realmID = realmKey(GetRealmID and GetRealmID())
+    local realmName = optionalName(GetRealmName and GetRealmName())
 
-    if type(realmIDValue) ~= "number" and type(realmIDValue) ~= "string" then
-        error(
-            "LibSimpleDBProfiles: player realm ID is unavailable; construct after player identity is ready",
-            CAPTURE_ERROR_LEVEL
-        )
+    if not realmName and GetNormalizedRealmName then
+        realmName = optionalName(GetNormalizedRealmName())
     end
-
-    if
-        realmIDValue == INVALID_NUMERIC_ID
-        or realmIDValue == ""
-        or realmIDValue == INVALID_ID_TEXT
-    then
-        error(
-            "LibSimpleDBProfiles: player realm ID is unavailable; construct after player identity is ready",
-            CAPTURE_ERROR_LEVEL
-        )
-    end
-
-    local realmID = requireIdentityString(tostring(realmIDValue), "realm ID")
-    local realmName = GetRealmName()
-
-    if type(realmName) ~= "string" or realmName == "" then
-        realmName = GetNormalizedRealmName()
-    end
-
-    realmName = requireIdentityString(realmName, "realm name")
 
     local class, classID = UnitClassBase(PLAYER_UNIT)
     class = requireIdentityString(class, "class")
@@ -133,7 +133,7 @@ function Internal.CaptureCurrentIdentity()
 
     if type(level) ~= "number" then level = nil end
 
-    return {
+    local identity = {
         guid = guid,
         name = name,
         realmID = realmID,
@@ -148,6 +148,9 @@ function Internal.CaptureCurrentIdentity()
         level = level,
         lastSeen = time(),
     }
+
+    -- Retry missing live data during login even if stored metadata fills it.
+    return identity, not specID or not realmID or not realmName
 end
 
 function Internal.BuildCharacterInfo(identity)
@@ -382,9 +385,13 @@ end
 
 -- Localized display-name resolution
 
-local function findCharacterInfoByField(storage, field, value)
+local function findCharacterValue(storage, field, key, resultField)
     for _, characterInfo in pairs(storage.characterInfo) do
-        if characterInfo[field] == value then return characterInfo end
+        local value = characterInfo[resultField]
+
+        if characterInfo[field] == key and value ~= nil and value ~= "" then
+            return value
+        end
     end
 
     return nil
@@ -395,15 +402,11 @@ local function getClassDisplayName(manager, classKey)
         return manager._identity.className
     end
 
-    local characterInfo =
-        findCharacterInfoByField(manager._storage, "class", classKey)
+    local classID =
+        findCharacterValue(manager._storage, "class", classKey, "classID")
 
-    if
-        characterInfo
-        and type(GetClassInfo) == "function"
-        and characterInfo.classID
-    then
-        local name = GetClassInfo(characterInfo.classID)
+    if classID and type(GetClassInfo) == "function" then
+        local name = GetClassInfo(classID)
 
         if type(name) == "string" and name ~= "" then return name end
     end
@@ -446,13 +449,20 @@ function Internal.ResolveProfileDisplayName(manager, profileID)
     end
 
     if profileType == "realm" then
-        if manager._identity.realmID == profileID.key then
+        if
+            manager._identity.realmID == profileID.key
+            and manager._identity.realmName
+        then
             return manager._identity.realmName
         end
 
-        local characterInfo =
-            findCharacterInfoByField(manager._storage, "realmID", profileID.key)
-        return characterInfo and characterInfo.realmName or profileID.key
+        local name = findCharacterValue(
+            manager._storage,
+            "realmID",
+            profileID.key,
+            "realmName"
+        )
+        return name or profileID.key
     end
 
     if profileType == "class" then

@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased
+
+- Support characters on WoW Forever and other clients that omit realm information.
+  Existing selections reopen by character GUID. Realm profiles use the character's
+  last known realm ID when available.
+
 ## 1.1.1 - 2026-10-27
 
 - Standardize Lua formatting and add standalone StyLua/Selene checks for the

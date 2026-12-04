@@ -616,13 +616,183 @@ H.test(
     end
 )
 
+H.test("realmless characters keep separate profiles across reloads", function()
+    local first = H.freshLibrary({ realmID = 0, realmName = "" })
+    local storage = { global = { marker = "global" } }
+    local options = { initialProfile = "character" }
+    local manager = first.library:New("TestAddon", storage, nil, options)
+    manager:GetActiveDB():Set("marker", "first")
+    H.assertNil(H.findProfile(manager:GetProfiles(), "permanent", "realm"))
+    local selected, errorCode =
+        manager:SetProfile({ kind = "permanent", profile = "realm" })
+    H.assertNil(selected)
+    H.assertEqual(errorCode, "PROFILE_NOT_FOUND")
+    H.assertNil(next(storage.realms))
+
+    local second = H.freshLibrary({ guid = "Player-3676-00000002" })
+    second.identity.realmID = nil
+    second.identity.realmName = nil
+    manager = second.library:New("TestAddon", storage, nil, options)
+    H.assertNil(manager:GetActiveDB():Get("marker"))
+    manager:SetProfile({ kind = "permanent", profile = "global" })
+    H.assertEqual(manager:GetActiveDB():Get("marker"), "global")
+
+    local reload = H.freshLibrary()
+    _G.GetRealmID = nil
+    _G.GetRealmName = nil
+    _G.GetNormalizedRealmName = nil
+    manager = reload.library:New("TestAddon", storage)
+    H.assertEqual(manager:GetActiveDB():Get("marker"), "first")
+    H.assertEqual(#manager:GetAdmin():GetCharacters(), 2)
+    H.assertEqual(storage.selections[second.identity.guid].profile, "global")
+end)
+
+H.test("preserves a known Realm payload and refreshes its label", function()
+    local first = H.freshLibrary({ realmID = 57 })
+    local storage = {}
+    local manager = first.library:New("TestAddon", storage, nil, {
+        initialProfile = "realm",
+    })
+    manager:GetActiveDB():Set("marker", "original realm")
+
+    local reload = H.freshLibrary({ realmID = 0, realmName = "" })
+    manager = reload.library:New("TestAddon", storage)
+    local db = manager:GetActiveDB()
+    H.assertEqual(manager:GetActiveProfile().profileID.key, "57")
+    H.assertEqual(manager:GetActiveProfile().displayName, "Area 52")
+    H.assertEqual(db:Get("marker"), "original realm")
+
+    reload.identity.realmID = 60
+    reload.frame:Fire("PLAYER_LOGIN")
+    H.assertEqual(manager:GetActiveProfile().profileID.key, "60")
+    H.assertEqual(manager:GetActiveProfile().displayName, "60")
+    H.assertEqual(manager:GetActiveDB(), db)
+    H.assertNil(db:Get("marker"))
+    H.assertNil(storage.characterInfo[reload.identity.guid].realmName)
+    H.assertEqual(storage.realms["57"].marker, "original realm")
+
+    _G.GetNormalizedRealmName = function()
+        return "AnotherRealm"
+    end
+    reload.frame:Fire("PLAYER_ENTERING_WORLD")
+    H.assertEqual(manager:GetActiveProfile().displayName, "AnotherRealm")
+    H.assertEqual(manager:GetActiveProfile().profileID.key, "60")
+end)
+
+H.test("an unnamed Realm can use a label saved for the same ID", function()
+    local environment = H.freshLibrary({ realmName = "" })
+    local storage = {
+        characterInfo = {
+            ["Player-3676-00000002"] = {
+                realmID = "3676",
+                realmName = "Area 52",
+            },
+        },
+    }
+    local manager = environment.library:New("TestAddon", storage, nil, {
+        initialProfile = "realm",
+    })
+    H.assertEqual(manager:GetActiveProfile().displayName, "Area 52")
+    H.assertNil(storage.characterInfo[environment.identity.guid].realmName)
+end)
+
+H.test("a saved Realm choice can recover independently of spec", function()
+    local environment = H.freshLibrary({ realmID = "0", realmName = "" })
+    environment.identity.specID = nil
+    local guid = environment.identity.guid
+    local storage = {
+        global = { marker = "global" },
+        realms = { ["3676"] = { marker = "realm" } },
+        selections = { [guid] = { kind = "permanent", profile = "realm" } },
+    }
+    local manager = environment.library:New("TestAddon", storage)
+    local db = manager:GetActiveDB()
+    environment.frame:Fire("PLAYER_ENTERING_WORLD")
+    H.assertEqual(db:Get("marker"), "global")
+    H.assertEqual(storage.selections[guid].profile, "realm")
+    H.assertNil(H.findProfile(manager:GetProfiles(), "permanent", "realm"))
+
+    environment.identity.realmID = 3676
+    environment.frame:Fire("PLAYER_ENTERING_WORLD")
+    H.assertEqual(manager:GetActiveDB(), db)
+    H.assertEqual(db:Get("marker"), "realm")
+    H.assertEqual(manager:GetActiveProfile().displayName, "3676")
+    H.assertNil(H.findProfile(manager:GetProfiles(), "permanent", "spec"))
+    H.assertEqual(#environment.callbackErrors, 0)
+end)
+
+H.test(
+    "an unavailable initial Realm settles on Global at world entry",
+    function()
+        local environment = H.freshLibrary({ realmID = 0 })
+        local storage = {}
+        local manager = environment.library:New("TestAddon", storage, nil, {
+            initialProfile = "realm",
+        })
+        environment.frame:Fire("PLAYER_LOGIN")
+        H.assertNil(storage.selections[environment.identity.guid])
+        H.assertNil(next(storage.realms))
+        environment.frame:Fire("PLAYER_ENTERING_WORLD")
+        H.assertEqual(
+            storage.selections[environment.identity.guid].profile,
+            "global"
+        )
+        H.assertEqual(manager:GetActiveProfile().profileID.profile, "global")
+    end
+)
+
+H.test(
+    "a provisional Spec follows spec changes while Realm is pending",
+    function()
+        local environment = H.freshLibrary({ realmID = 0, realmName = "" })
+        local guid = environment.identity.guid
+        local storage = {
+            specs = {
+                ["262"] = { marker = "first" },
+                ["263"] = { marker = "second" },
+            },
+            selections = { [guid] = { kind = "permanent", profile = "realm" } },
+        }
+        local manager = environment.library:New("TestAddon", storage)
+        local db = manager:GetActiveDB()
+        H.assertEqual(db:Get("marker"), "first")
+        environment.identity.specID = 263
+        environment.frame:Fire("ACTIVE_PLAYER_SPECIALIZATION_CHANGED")
+        H.assertEqual(db:Get("marker"), "second")
+        H.assertEqual(storage.selections[guid].profile, "realm")
+
+        manager:SetProfile({ kind = "user", name = "Raid" })
+        environment.identity.realmID = 3676
+        environment.frame:Fire("PLAYER_ENTERING_WORLD")
+        H.assertEqual(manager:GetActiveProfile().profileID.name, "Raid")
+    end
+)
+
+H.test("a late Realm can outrank Faction during initial selection", function()
+    local environment = H.freshLibrary({ realmID = 0 })
+    local storage = {
+        realms = { ["3676"] = { marker = "realm" } },
+        factions = { Horde = { marker = "faction" } },
+    }
+    local manager = environment.library:New("TestAddon", storage)
+    H.assertEqual(manager:GetActiveDB():Get("marker"), "faction")
+    H.assertNil(storage.selections[environment.identity.guid])
+    environment.identity.realmID = 3676
+    environment.frame:Fire("PLAYER_LOGIN")
+    H.assertEqual(manager:GetActiveDB():Get("marker"), "realm")
+    H.assertEqual(
+        storage.selections[environment.identity.guid].profile,
+        "realm"
+    )
+end)
+
 H.test("fails clearly when required identity is unavailable", function()
     local environment = H.freshLibrary()
-    environment.identity.realmID = 0
+    environment.identity.guid = nil
 
     H.assertError(function()
         environment.library:New("TestAddon", {})
-    end, "realm ID is unavailable")
+    end, "GUID is unavailable")
 end)
 
 H.test(
