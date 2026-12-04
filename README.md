@@ -5,16 +5,14 @@ LibSimpleDBProfiles is an embedded World of Warcraft profile manager built on
 identity-backed profiles, user-created profiles, lifecycle callbacks,
 administration for offline characters, and staged consumer payload migrations.
 
-The current API family is `LibSimpleDBProfiles-1.0`. It targets WoW Interface
-`120100` and Lua 5.1.
+The `LibSimpleDBProfiles-1.0` API family targets Lua 5.1 on WoW Retail
+(Interfaces `120100` and `120107`) and WoW Forever (Interface `16001`).
 
 ## Status
 
-Release `1.1.1` uses LibStub implementation minor `3` in the existing
-`LibSimpleDBProfiles-1.0` family and requires `LibSimpleDB` `2.0.0` or newer
-within its `LibSimpleDB-2.0` family. This maintenance release standardizes
-formatting and contributor tooling without changing profile behavior or stored
-data. See the changelog before updating a consumer's package pin.
+Release `1.1.2` uses LibStub implementation minor `4` and requires
+`LibSimpleDB` `2.0.0` or newer in the `LibSimpleDB-2.0` family. Saved
+profiles now open when the client omits the realm ID or name.
 
 ## Embed And Create
 

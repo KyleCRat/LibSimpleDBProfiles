@@ -2,11 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
-## Unreleased
+## 1.1.2 - 2026-12-03
 
 - Support characters on WoW Forever and other clients that omit realm information.
   Existing selections reopen by character GUID. Realm profiles use the character's
   last known realm ID when available.
+- Use LibStub implementation minor 4 so this fix takes precedence over older
+  embedded copies.
 
 ## 1.1.1 - 2026-10-27
 
